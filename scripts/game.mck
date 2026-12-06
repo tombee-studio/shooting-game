@@ -1,0 +1,172 @@
+// ============================================================================
+// EMERALD SKY — ゲームのルール（Munchkin）: 進行（scenario game）
+//
+// 自機・敵の動き、弾幕のパターン、当たり判定、ウェーブの進行、スコア・残機・ボムは scripts/ に書く。
+// 描画（スプライト・HUD・星空）とキー入力、敵の弾の移動は Dorothy 側（src/）が受け持つ。
+//
+// スクリプトは次のファイルに分けてある。Munchkin には import が無いので、起動時にホストが
+// この順につないで 1 つのプログラムとして読む（一覧は src/consts.dorothy の script_files）。
+// つないだものは build/scripts.mck に書き出す。警告の行番号はこのファイルでの行番号になる。
+//   game.mck     進行（ウェーブ・スコア・残機・やられたとき・爆発）
+//   player.mck   entity player / prefab shot
+//   enemies.mck  prefab drone / gunner
+//   boss.mck     prefab boss
+//   effects.mck  prefab spark / ember
+//
+// ホスト関数（src/funcs.dorothy）:
+//   key(name)          "Left" / "Right" / "Up" / "Down" / "Shot" / "Slow" / "Bomb" / "Start"
+//   rand(n)            0 以上 n 未満の整数
+//   sin(x) / cos(x) / sqrt(x)
+//   hit_tag(inst, tag) inst と重なっている tag のインスタンスの名前（無ければ ""）
+//   clear_tag(tag)     tag のインスタンスをすべて消す
+//   god()              SG_GOD が設定されていれば 1（動作確認用の無敵）
+//
+// 弾幕（src/bullets.dorothy）。角度はラジアンで右 = 0、下 = 1.5708。速さはドット / 秒:
+//   shoot(x, y, angle, speed, kind [, turn, accel])            1 発
+//   nway(x, y, n, center, spread, speed, kind [, turn, accel]) center を中心に spread ラジアンの扇に n 発
+//   ring(x, y, n, base, speed, kind [, turn, accel])           base から全方位に n 発
+//   aim(x, y)          (x, y) から自機への角度
+//   bullet_hit(inst) / graze(inst) / clear_bullets() / bullet_count()
+//   turn = 1 秒に曲がる角度、accel = 1 秒あたりの速さの倍率
+//   kind: 0 ピンクの玉 / 1 青い玉 / 2 黄色の粒 / 3 大きい赤い玉 / 4 緑の玉
+//
+// 見た目（src/sprites.dorothy）: entity / prefab と同じ名前のスプライトがあれば、
+// RectRenderer（当たり判定の大きさ）の中心にその絵を描く。インスタンス変数
+// hidden = 1 で非表示、blink = 1 で点滅、flash > 0 で白く光る、core = 1 で当たり判定の点を出す。
+//
+// 気をつけること:
+//   - 引数の無いハンドラ（on start / on bomb など）では、最初の var がインスタンスの変数になる。
+//     そういうハンドラの中では var を宣言せず、game.* やインスタンスの変数を使う
+//   - when (...) は毎フレーム条件を評価してメモリを確保するので使わない
+//   - @destroy this の後も、そのハンドラの残りは実行される（最後に書く）
+// ============================================================================
+
+scenario game {
+    var state: string = "title";   // title / play / over
+    var score: int = 0;
+    var hiscore: int = 0;          // やり直しても引き継ぐ（ホストが入れ直す）
+    var lives: int = 3;
+    var bombs: int = 3;            // やられるたびに 3 に戻る
+    var graze: int = 0;
+    var wave: int = 0;
+    var restart: int = 0;          // 1 にするとホストが最初からやり直す
+    var auto_start: int = 0;       // 1 ならタイトルを飛ばす（やり直したとき）
+    var bomb_flash: int = 0;       // ボムの光（0〜100。HUD が画面を白くする）
+
+    var boss_hp: int = 0;          // HUD のボスの体力ゲージ
+    var boss_max: int = 0;
+
+    // ウェーブの進行に使う
+    var spawned: int = 0;
+    var lane: float = 0.0;
+
+    // 自機の弾の横の速さ（shot が生まれるときに読む）
+    var shot_vx: float = 0.0;
+
+    // 爆発の引数（on explode）
+    var fx_x: float = 0.0;
+    var fx_y: float = 0.0;
+    var fx_n: int = 8;
+    var fx_i: int = 0;
+    var fx_power: float = 1.0;
+
+    on start {
+        if (game.auto_start == 0) {
+            @wait_until(key("Shot") || key("Start"));
+        }
+        game.state = "play";
+        player.hidden = 0;
+
+        while (game.state == "play") {
+            game.wave += 1;
+            @wait 2.0;
+
+            if (game.wave % 5 == 0) {
+                // ボス
+                game.boss_max = 300 + game.wave * 30;
+                game.boss_hp = game.boss_max;
+                @spawn boss, [207.0, -60.0];
+                @wait_until(game.boss_hp <= 0 || game.state != "play");
+            } else {
+                // ザコの編隊（ウェーブごとに並び方を変える）
+                game.lane = 60 + rand(340);
+                game.spawned = 0;
+                while (game.spawned < clamp(6 + game.wave * 2, 6, 24) && game.state == "play") {
+                    if (game.wave % 3 == 2) {
+                        // 1 列に並んで蛇のようにうねる
+                        @spawn drone, [game.lane, -24.0];
+                        @wait 0.22;
+                    } else if (game.wave % 3 == 0) {
+                        // 左右対称に 2 機ずつ
+                        game.lane = 30 + rand(170);
+                        @spawn drone, [game.lane, -24.0];
+                        @spawn drone, [440.0 - game.lane, -24.0];
+                        @wait 0.5;
+                    } else {
+                        @spawn drone, [40.0 + rand(380), -24.0];
+                        @wait 0.3;
+                    }
+                    game.spawned += 1;
+                }
+
+                // 砲台（止まって弾幕を張る）
+                game.spawned = 0;
+                while (game.spawned < clamp(1 + game.wave / 2, 1, 4) && game.state == "play") {
+                    @spawn gunner, [60.0 + rand(340), -30.0];
+                    @wait 1.4;
+                    game.spawned += 1;
+                }
+
+                @wait_until(count_tag("enemy") == 0 || game.state != "play");
+            }
+            @wait 1.0;
+        }
+    }
+
+    on update(dt) {
+        if (game.bomb_flash > 0) {
+            game.bomb_flash -= 4;
+        }
+    }
+
+    // 自機がやられた
+    on player_hit {
+        game.lives -= 1;
+        game.bombs = 3;
+        clear_bullets();
+        game.fx_x = player.Transform.x + 4.0;
+        game.fx_y = player.Transform.y + 4.0;
+        game.fx_n = 30;
+        game.fx_power = 1.8;
+        emit("explode");
+
+        if (game.lives <= 0) {
+            game.state = "over";
+            player.hidden = 1;
+            player.core = 0;
+            if (game.score > game.hiscore) {
+                game.hiscore = game.score;
+            }
+            @wait 1.0;
+            @wait_until(key("Shot") == 0);
+            @wait_until(key("Shot") || key("Start"));
+            game.restart = 1;
+        } else {
+            player.inv = 3.0;
+        }
+    }
+
+    // (fx_x, fx_y) に破片を fx_n 個まき散らす。fx_power で速さを変える
+    on explode {
+        game.fx_i = 0;
+        while (game.fx_i < game.fx_n) {
+            if (game.fx_i % 2 == 0) {
+                @spawn spark, [game.fx_x, game.fx_y];
+            } else {
+                @spawn ember, [game.fx_x, game.fx_y];
+            }
+            game.fx_i += 1;
+        }
+        game.fx_power = 1.0;
+    }
+}

@@ -1,0 +1,176 @@
+// スコア・残機・ウェーブの表示、ボスの体力、タイトル / ゲームオーバーの画面
+//
+// 値はスクリプトの scenario game の変数（score / hiscore / lives / bombs / graze / wave / state /
+// boss_hp / boss_max / bomb_flash）を毎フレーム読む。
+// 文字列は解放されないので、毎フレーム新しい文字列を作らない（数字は drawNumber で直接描く）。
+import "font.dorothy";
+import "consts.dorothy";
+
+class Hud {
+    var rt: MunchkinRuntime;
+    var font: BitmapFont;
+    var big: BitmapFont;
+    var bank: SpriteBank;
+    var frame: int;
+    var waveSeen: int;
+    var bannerTimer: int;
+
+    constructor(r: MunchkinRuntime, small: BitmapFont, large: BitmapFont, b: SpriteBank) {
+        this.rt = r;
+        this.font = small;
+        this.big = large;
+        this.bank = b;
+        this.frame = 0;
+        this.waveSeen = 0;
+        this.bannerTimer = 0;
+    }
+
+    func intVar(inst: MunchkinInstance, key: string) -> int {
+        var v: MunchkinValue? = inst.getVar(key);
+        if (v != null) {
+            return v.asInt();
+        }
+        return 0;
+    }
+
+    func isState(inst: MunchkinInstance, name: string) -> int {
+        var v: MunchkinValue? = inst.getVar("state");
+        if (v != null) {
+            if (v.strVal == name) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    // 0 埋めで digits 桁の数字を描く
+    func drawPadded(ren: pointer, fnt: BitmapFont, value: int, digits: int, x: int, y: int, r: int, g: int, b: int) {
+        var v: int = value;
+        if (v < 0) { v = 0; }
+        let adv: int = fnt.advance();
+        var i: int = digits - 1;
+        var d: int = 0;
+        while (i >= 0) {
+            d = v % 10;
+            fnt.drawChar(ren, 48 + d, x + (i * adv), y, r, g, b);
+            v = v / 10;
+            i = i - 1;
+        }
+    }
+
+    func centerX(fnt: BitmapFont, text: string) -> int {
+        return (screen_width() - fnt.textWidth(text)) / 2;
+    }
+
+    func drawCentered(ren: pointer, fnt: BitmapFont, text: string, y: int, r: int, g: int, b: int) {
+        fnt.drawText(ren, text, this.centerX(fnt, text), y, r, g, b);
+    }
+
+    func render(ren: pointer) {
+        this.frame = this.frame + 1;
+        var sc: MunchkinInstance? = this.rt.firstScenarioInstance();
+        if (sc == null) { return 0; }
+
+        // スコア（左上）とハイスコア（右上）
+        this.font.drawText(ren, "SCORE", 12, 10, 140, 200, 255);
+        this.drawPadded(ren, this.font, this.intVar(sc, "score"), 8, 12, 30, 255, 255, 255);
+        this.font.drawText(ren, "HI", 372, 10, 255, 200, 120);
+        this.drawPadded(ren, this.font, this.intVar(sc, "hiscore"), 8, 372, 30, 255, 255, 255);
+
+        // ボムを撃った瞬間の白い光（bomb_flash は 0〜100）
+        let flash: int = this.intVar(sc, "bomb_flash");
+        if (flash > 0) {
+            glinda_draw_rect(ren, 0, 0, screen_width(), screen_height(), 255, 255, 255, (flash * 180) / 100);
+        }
+
+        // 残機（左下に自機の小さな絵）
+        var lives: int = this.intVar(sc, "lives");
+        var icon: Sprite? = this.bank.find("player");
+        var li: int = 0;
+        if (icon != null) {
+            while (li < (lives - 1)) {
+                this.bank.draw(ren, icon, 20 + (li * 18), 620, 0, 1);
+                li = li + 1;
+            }
+        }
+        // ボムの残り（B の字）とグレイズ数（右下）
+        let bombs: int = this.intVar(sc, "bombs");
+        li = 0;
+        while (li < bombs) {
+            this.font.drawText(ren, "B", 12 + (li * 16), 590, 120, 230, 255);
+            li = li + 1;
+        }
+        this.font.drawText(ren, "GRAZE", 340, 612, 170, 170, 200);
+        this.font.drawNumber(ren, this.intVar(sc, "graze"), 412, 612, 255, 255, 255);
+
+        if (this.isState(sc, "title") == 1) {
+            this.renderTitle(ren, sc);
+            return 0;
+        }
+
+        this.renderWaveBanner(ren, sc);
+        this.renderBossBar(ren, sc);
+
+        if (this.isState(sc, "over") == 1) {
+            this.drawCentered(ren, this.big, "GAME OVER", 250, 255, 90, 110);
+            if (((this.frame / 30) % 2) == 0) {
+                this.drawCentered(ren, this.font, "PRESS Z TO RETRY", 340, 255, 255, 255);
+            }
+        }
+    }
+
+    func renderTitle(ren: pointer, sc: MunchkinInstance) {
+        this.drawCentered(ren, this.big, "EMERALD", 140, 90, 230, 150);
+        this.drawCentered(ren, this.big, "SKY", 190, 90, 230, 150);
+        var ship: Sprite? = this.bank.find("player");
+        if (ship != null) {
+            this.bank.draw(ren, ship, 240, 310, 0, 4);
+        }
+        if (((this.frame / 30) % 2) == 0) {
+            this.drawCentered(ren, this.font, "PRESS Z TO START", 420, 255, 255, 255);
+        }
+        this.drawCentered(ren, this.font, "ARROWS / WASD  MOVE", 480, 150, 170, 210);
+        this.drawCentered(ren, this.font, "Z / SPACE      SHOT", 504, 150, 170, 210);
+        this.drawCentered(ren, this.font, "SHIFT          SLOW", 528, 150, 170, 210);
+        this.drawCentered(ren, this.font, "X              BOMB", 552, 150, 170, 210);
+        this.drawCentered(ren, this.font, "ESC            QUIT", 576, 150, 170, 210);
+    }
+
+    // ウェーブが変わったら 2 秒ほど「WAVE n」を出す。5 の倍数（ボス）は WARNING
+    func renderWaveBanner(ren: pointer, sc: MunchkinInstance) {
+        let wave: int = this.intVar(sc, "wave");
+        if (wave != this.waveSeen) {
+            this.waveSeen = wave;
+            this.bannerTimer = 120;
+        }
+        if (this.bannerTimer <= 0) { return 0; }
+        this.bannerTimer = this.bannerTimer - 1;
+        if (wave <= 0) { return 0; }
+        if ((wave % 5) == 0) {
+            if (((this.frame / 8) % 2) == 0) {
+                this.drawCentered(ren, this.big, "WARNING", 260, 255, 70, 70);
+            }
+            return 0;
+        }
+        let label: string = "WAVE ";
+        let labelW: int = this.big.textWidth(label);
+        var digits: int = 1;
+        if (wave >= 10) { digits = 2; }
+        if (wave >= 100) { digits = 3; }
+        let total: int = labelW + (digits * this.big.advance());
+        let x: int = (screen_width() - total) / 2;
+        this.big.drawText(ren, label, x, 260, 255, 230, 120);
+        this.big.drawNumber(ren, wave, x + labelW, 260, 255, 230, 120);
+    }
+
+    func renderBossBar(ren: pointer, sc: MunchkinInstance) {
+        let hp: int = this.intVar(sc, "boss_hp");
+        let maxHp: int = this.intVar(sc, "boss_max");
+        if (hp <= 0) { return 0; }
+        if (maxHp <= 0) { return 0; }
+        let barW: int = 300;
+        let fill: int = (barW * hp) / maxHp;
+        glinda_draw_rect(ren, 90, 58, barW + 4, 10, 80, 30, 60, 255);
+        glinda_draw_rect(ren, 92, 60, fill, 6, 255, 90, 160, 255);
+    }
+}

@@ -1,0 +1,156 @@
+// GlindaApp を継承し、メインループを差し替える
+//  - Scene（星空・Munchkin のエンティティ）を描いた後に、スプライトと HUD を重ねる
+//  - ESC かウィンドウを閉じると終了
+//  - 開発用: SG_SCREENSHOT=<フレーム> でそのフレームの画面を build/screenshot.bmp（SG_SHOT_PATH で変更）に保存して終了
+import "stdlib.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "sprites.dorothy";
+import "hud.dorothy";
+import "bullets.dorothy";
+
+// C の char* を string にコピーする
+func cstr_to_str(p: pointer) -> string {
+    if (p == pointer.null) { return ""; }
+    let res: string = "" + p;
+    return res;
+}
+
+class ShooterApp : GlindaApp {
+    var frameCount: int;
+    var shotFrame: int;
+    var sprites: SpriteLayer?;
+    var hud: Hud?;
+    var bullets: BulletPool?;
+    var bank: SpriteBank?;
+    var workMs: int;     // 処理時間の合計（Janitor が 600 フレームごとに表示して 0 に戻す）
+    var workMax: int;
+
+    constructor(w: int, h: int) {
+        super(w, h);
+        this.bullets = null;
+        this.bank = null;
+        this.workMs = 0;
+        this.workMax = 0;
+        this.frameCount = 0;
+        this.shotFrame = 0;
+        this.sprites = null;
+        this.hud = null;
+    }
+
+    func setOverlay(sl: SpriteLayer, h: Hud, bp: BulletPool, b: SpriteBank) {
+        this.sprites = sl;
+        this.hud = h;
+        this.bullets = bp;
+        this.bank = b;
+    }
+
+    func readDevEnv() {
+        let shotName: string = "SG_SCREENSHOT";
+        let shot: pointer = getenv(shotName);
+        if (shot != pointer.null) {
+            var f: int = atoi(shot);
+            if (f < 2) { f = 120; }
+            this.shotFrame = f;
+        }
+    }
+
+    func saveScreenshot() {
+        // SDL_PIXELFORMAT_ARGB8888 = 372645892
+        let fmt: int = 372645892;
+        let surf: pointer = SDL_CreateRGBSurfaceWithFormat(0, this.screenWidth, this.screenHeight, 32, fmt);
+        if (surf == pointer.null) {
+            let e1: string = "screenshot: surface failed: %s\n";
+            printf(e1, SDL_GetError());
+            return 0;
+        }
+        // SDL_Surface: pixels は先頭から 32 バイト目
+        var pixels: pointer = pointer.null;
+        memcpy(&pixels, surf + 32, 8);
+        SDL_RenderReadPixels(this.renderer, pointer.null, fmt, pixels, this.screenWidth * 4);
+        // 保存先は SG_SHOT_PATH で変えられる（既定は build/screenshot.bmp）
+        var path: string = "build/screenshot.bmp";
+        let pathName: string = "SG_SHOT_PATH";
+        let custom: pointer = getenv(pathName);
+        if (custom != pointer.null) {
+            path = cstr_to_str(custom);
+        }
+        let mode: string = "wb";
+        SDL_SaveBMP_RW(surf, SDL_RWFromFile(path, mode), 1);
+        SDL_FreeSurface(surf);
+        let ok: string = "screenshot: saved %s (frame %d)\n";
+        printf(ok, path, this.frameCount);
+    }
+
+    override func run() {
+        var event: int[24];
+        // ループの中で変数を宣言しない（dist/dorothy はループの中の変数を回るたびにスタックに確保し、
+        // 関数を抜けるまで返さない。この関数はゲームの間ずっと回る。dorothy#118）
+        var eventType: int = 0;
+        var keycode: int = 0;
+        var sl: SpriteLayer? = null;
+        var hd: Hud? = null;
+        var bp: BulletPool? = null;
+        var bk: SpriteBank? = null;
+        var t0: int = 0;
+        var spent: int = 0;
+        while (this.running == 1) {
+            t0 = SDL_GetTicks();
+            while (SDL_PollEvent(event) != 0) {
+                eventType = event[0];
+                if (eventType == 256) {
+                    this.running = 0;
+                }
+                if (eventType == 768) {
+                    keycode = event[5];
+                    if (keycode == 27) {
+                        this.running = 0;
+                    }
+                }
+            }
+
+            if (this.scene != null) {
+                this.scene.update();
+            }
+
+            SDL_SetRenderDrawColor(this.renderer, this.bgR, this.bgG, this.bgB, 255);
+            SDL_RenderClear(this.renderer);
+            if (this.scene != null) {
+                this.scene.render(this.renderer);
+            }
+            sl = this.sprites;
+            if (sl != null) {
+                sl.render(this.renderer);
+            }
+            bp = this.bullets;
+            bk = this.bank;
+            if (bp != null) {
+                if (bk != null) {
+                    bp.draw(this.renderer, bk);
+                }
+            }
+            hd = this.hud;
+            if (hd != null) {
+                hd.render(this.renderer);
+            }
+
+            this.frameCount = this.frameCount + 1;
+            if (this.shotFrame > 0) {
+                if (this.frameCount == this.shotFrame) {
+                    this.saveScreenshot();
+                    this.running = 0;
+                }
+            }
+
+            SDL_RenderPresent(this.renderer);
+            spent = SDL_GetTicks() - t0;
+            this.workMs = this.workMs + spent;
+            if (spent > this.workMax) { this.workMax = spent; }
+            // 1 フレーム 16 ms になるよう、処理にかかった分だけ待ち時間を減らす
+            if (spent < this.frameDelay) {
+                SDL_Delay(this.frameDelay - spent);
+            }
+        }
+        this.cleanup();
+    }
+}

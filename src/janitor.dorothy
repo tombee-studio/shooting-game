@@ -1,0 +1,203 @@
+// Munchkin のランタイムの後片付けと、やり直し（MunchkinBridgeComponent の後に更新する）
+//
+// Munchkin は @destroy したインスタンスを alive = 0 にするだけで、インスタンスの一覧と Scene に残し続ける。
+// 弾を何千発も撃つと、一覧をたどる処理（衝突判定・名前の検索）がどんどん遅くなるので、
+// 毎フレーム、消えたインスタンスを一覧から外し、非アクティブな Entity を Scene のリストから外す。
+//
+// スクリプトが game.restart = 1 にしたら、プログラムを最初から実行し直す（ハイスコアは引き継ぐ）。
+//
+// SG_FRAMES（自動操縦の確認用）が設定されていれば、600 フレームごとに状態を表示し、そのフレームで終了する。
+import "stdio.h";
+import "bullets.dorothy";
+import "app.dorothy";
+
+class Janitor : Component {
+    var rt: MunchkinRuntime;
+    var scene: Scene;
+    var app: ShooterApp;
+    var pool: BulletPool;
+    var frame: int;
+    var maxFrames: int;
+    var restarts: int;
+    var peakBullets: int;
+    var shotOnOver: int;   // SG_SHOT_ON_OVER: ゲームオーバーの 1 秒後の画面を保存して終了（確認用）
+    var overFrames: int;
+
+    constructor(r: MunchkinRuntime, s: Scene, a: ShooterApp, p: BulletPool, frames: int) {
+        this.pool = p;
+        this.peakBullets = 0;
+        this.shotOnOver = 0;
+        this.overFrames = 0;
+        this.entity = null;
+        this.next = null;
+        this.rt = r;
+        this.scene = s;
+        this.app = a;
+        this.frame = 0;
+        this.maxFrames = frames;
+        this.restarts = 0;
+    }
+
+    override func getName() -> string {
+        return "Janitor";
+    }
+
+    override func init() {}
+
+    override func update() {
+        this.frame = this.frame + 1;
+        var sc: MunchkinInstance? = this.rt.firstScenarioInstance();
+        if (sc != null) {
+            var req: MunchkinValue? = sc.getVar("restart");
+            if (req != null) {
+                if (req.asInt() == 1) {
+                    this.restart(sc);
+                }
+            }
+        }
+        this.reap();
+        if (this.shotOnOver == 1) {
+            this.watchOver();
+        }
+        if (this.pool.count > this.peakBullets) {
+            this.peakBullets = this.pool.count;
+        }
+        if (this.maxFrames > 0) {
+            if ((this.frame % 600) == 0) {
+                this.report();
+            }
+            if (this.frame >= this.maxFrames) {
+                this.app.stop();
+            }
+        }
+    }
+
+    func watchOver() {
+        var sc: MunchkinInstance? = this.rt.firstScenarioInstance();
+        if (sc == null) { return 0; }
+        var st: MunchkinValue? = sc.getVar("state");
+        if (st == null) { return 0; }
+        if (st.strVal != "over") { return 0; }
+        this.overFrames = this.overFrames + 1;
+        if (this.overFrames == 60) {
+            this.app.shotFrame = this.app.frameCount + 1;
+        }
+    }
+
+    func reap() {
+        var dead: int = 0;
+        var i: int = 0;
+        var inst: MunchkinInstance? = null;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst != null) {
+                if (inst.alive == 0) { dead = dead + 1; }
+            }
+            i = i + 1;
+        }
+        if (dead == 0) { return 0; }
+
+        var keep: Array<MunchkinInstance> = [];
+        i = 0;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst != null) {
+                if (inst.alive == 1) { keep.push(inst); }
+            }
+            i = i + 1;
+        }
+        this.rt.instances = keep;
+
+        // 非アクティブな Entity を Scene のリストから外す
+        var prev: Entity? = null;
+        var curr: Entity? = this.scene.firstEntity;
+        var after: Entity? = null;
+        while (curr != null) {
+            after = curr.next;
+            if (curr.active == 0) {
+                curr.next = null;
+                if (prev == null) {
+                    this.scene.firstEntity = after;
+                } else {
+                    prev.next = after;
+                }
+            } else {
+                prev = curr;
+            }
+            curr = after;
+        }
+    }
+
+    // 今のインスタンスをすべて消して、スクリプトを最初から（タイトルは飛ばす）
+    func restart(sc: MunchkinInstance) {
+        var hi: int = 0;
+        var hv: MunchkinValue? = sc.getVar("hiscore");
+        if (hv != null) { hi = hv.asInt(); }
+        var i: int = 0;
+        var inst: MunchkinInstance? = null;
+        var ent: Entity? = null;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst != null) {
+                inst.alive = 0;
+                ent = inst.entity;
+                if (ent != null) { ent.active = 0; }
+            }
+            i = i + 1;
+        }
+        this.pool.clearAll();
+        this.rt.initializeProgram();
+        this.restarts = this.restarts + 1;
+
+        var fresh: MunchkinInstance? = this.rt.firstScenarioInstance();
+        if (fresh != null) {
+            var hiVal: MunchkinValue = MunchkinValue();
+            hiVal.setInt(hi);
+            fresh.setVar("hiscore", hiVal);
+            var skip: MunchkinValue = MunchkinValue();
+            skip.setInt(1);
+            fresh.setVar("auto_start", skip);
+        }
+    }
+
+    func countEntities() -> int {
+        var n: int = 0;
+        var curr: Entity? = this.scene.firstEntity;
+        while (curr != null) {
+            n = n + 1;
+            curr = curr.next;
+        }
+        return n;
+    }
+
+    func report() {
+        var sc: MunchkinInstance? = this.rt.firstScenarioInstance();
+        var wave: int = 0;
+        var score: int = 0;
+        var lives: int = 0;
+        var bombs: int = 0;
+        if (sc != null) {
+            var bv: MunchkinValue? = sc.getVar("bombs");
+            if (bv != null) { bombs = bv.asInt(); }
+            var wv: MunchkinValue? = sc.getVar("wave");
+            if (wv != null) { wave = wv.asInt(); }
+            var sv: MunchkinValue? = sc.getVar("score");
+            if (sv != null) { score = sv.asInt(); }
+            var lv: MunchkinValue? = sc.getVar("lives");
+            if (lv != null) { lives = lv.asInt(); }
+        }
+        let fmt: string = "[frame %5d] wave %2d  score %8d  lives %d  bombs %d  restarts %d | inst %3d  ent %3d  fibers %2d  warn %d | bullets %3d (peak %3d)  work %2d.%d ms/frame (max %2d)\n";
+        let nInst: int = this.rt.instances.length;
+        let nEnt: int = this.countEntities();
+        let nFib: int = this.rt.fibers.length;
+        let nWarn: int = this.rt.warnings.length;
+        // 600 フレームの平均（描画まで含めた 1 フレームの処理時間。SDL_Delay の待ち時間は含まない）
+        let tenths: int = (this.app.workMs * 10) / 600;
+        printf(fmt, this.frame, wave, score, lives, bombs, this.restarts, nInst, nEnt, nFib, nWarn, this.pool.count, this.peakBullets, tenths / 10, tenths % 10, this.app.workMax);
+        this.app.workMs = 0;
+        this.app.workMax = 0;
+        this.peakBullets = 0;
+    }
+
+    override func render(ren: pointer) {}
+}

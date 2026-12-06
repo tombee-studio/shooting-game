@@ -1,0 +1,42 @@
+// Munchkin スクリプトの読み込み
+//
+// Munchkin には別のファイルを読み込む import が無く、rt.load を 2 回呼ぶと後のファイルで置き換わる。
+// そこで scripts/ のファイルを script_files（consts.dorothy）の順につなぎ、1 つのプログラムとして読む。
+// つないだものは build/scripts.mck に書き出し、警告はこのファイルの行番号で出る
+// （各ファイルの先頭に「// ==== scripts/xxx.mck ====」の行を入れてあるので、どのファイルか分かる）。
+import "stdio.h";
+import "consts.dorothy";
+
+func write_text_file(path: string, text: string) -> int {
+    let mode: string = "wb";
+    var fp: long = fopen(path, mode);
+    if (fp == 0) { return 0; }
+    fputs(text, fp);
+    fclose(fp);
+    return 1;
+}
+
+func load_scripts(rt: MunchkinRuntime) -> int {
+    var files: Array<string> = [];
+    script_files(files);
+    let failFmt: string = "failed to load %s (run from the project folder)\n";
+    var src: string = "";
+    var text: string = "";
+    var i: int = 0;
+    while (i < files.length) {
+        text = mck_read_file_text(files[i]);
+        if (mck_str_len(text) == 0) {
+            printf(failFmt, files[i]);
+            return 0;
+        }
+        src = src + "// ==== ";
+        src = src + files[i];
+        src = src + " ====\n";
+        src = src + text;
+        src = src + "\n";
+        i = i + 1;
+    }
+    write_text_file(script_bundle_path(), src);
+    rt.loadSourceNamed(src, script_bundle_path());
+    return 1;
+}

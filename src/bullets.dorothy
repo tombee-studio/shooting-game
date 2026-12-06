@@ -1,0 +1,282 @@
+// 敵の弾（弾幕）をまとめて動かし、描き、当たり判定をする
+//
+// 弾幕では数百発の弾が同時に飛ぶ。1 発ずつ Munchkin のインスタンスにすると、毎フレーム弾の数だけ
+// スクリプトを実行することになり間に合わないので、弾だけはここで配列として持つ。
+// どんな弾幕をいつ撃つか（パターン）は、スクリプトから下の関数で指示する（src/funcs.dorothy で登録）:
+//
+//   shoot(x, y, angle, speed, kind [, turn, accel])            1 発
+//   nway(x, y, n, center, spread, speed, kind [, turn, accel]) center を中心に spread ラジアンの扇に n 発
+//   ring(x, y, n, base, speed, kind [, turn, accel])           base から全方位に n 発
+//   aim(x, y)                                                  (x, y) から自機への角度
+//   bullet_hit(inst)    inst に当たった弾があれば消して 1
+//   graze(inst)         inst のすぐ近くを初めてかすった弾の数（グレイズ）
+//   clear_bullets()     すべて消して、消した数を返す
+//   bullet_count()      飛んでいる弾の数
+//
+// 角度はラジアンで、右 = 0、下 = π/2（画面の y は下向き）。速さはドット / 秒。
+// turn は 1 秒に曲がる角度（カーブする弾）、accel は 1 秒あたりの速さの倍率（1.0 = 変わらない）。
+// kind は弾の見た目と大きさ（スプライト b0〜b4）。
+import "consts.dorothy";
+import "mathutil.dorothy";
+import "sprites.dorothy";
+
+class BulletPool : Component {
+    var cap: int;
+    var xs: Array<double>;
+    var ys: Array<double>;
+    var vxs: Array<double>;
+    var vys: Array<double>;
+    var turnCos: Array<double>;   // 1 フレームの回転（cos, sin）
+    var turnSin: Array<double>;
+    var turning: Array<int>;
+    var accel: Array<double>;     // 1 フレームの速さの倍率
+    var kinds: Array<int>;
+    var alive: Array<int>;
+    var grazed: Array<int>;
+    var count: int;
+    var cursor: int;              // 次に空きを探し始める位置
+    var radius: Array<double>;    // 種類ごとの当たり半径
+    var looks: Array<Sprite>;     // 種類ごとのスプライト
+    var math: MathUtil;
+    var dt: double;
+
+    constructor(capacity: int, m: MathUtil) {
+        this.entity = null;
+        this.next = null;
+        this.cap = capacity;
+        this.xs = [];
+        this.ys = [];
+        this.vxs = [];
+        this.vys = [];
+        this.turnCos = [];
+        this.turnSin = [];
+        this.turning = [];
+        this.accel = [];
+        this.kinds = [];
+        this.alive = [];
+        this.grazed = [];
+        this.count = 0;
+        this.cursor = 0;
+        this.radius = [3.0, 4.0, 2.0, 8.0, 3.0];
+        this.looks = [];
+        this.math = m;
+        this.dt = 0.0166667;
+    }
+
+    override func getName() -> string {
+        return "BulletPool";
+    }
+
+    override func init() {
+        var i: int = 0;
+        while (i < this.cap) {
+            this.xs.push(0.0);
+            this.ys.push(0.0);
+            this.vxs.push(0.0);
+            this.vys.push(0.0);
+            this.turnCos.push(1.0);
+            this.turnSin.push(0.0);
+            this.turning.push(0);
+            this.accel.push(1.0);
+            this.kinds.push(0);
+            this.alive.push(0);
+            this.grazed.push(0);
+            i = i + 1;
+        }
+    }
+
+    // 種類 0〜4 の見た目（スプライト b0〜b4）を登録する
+    func setLooks(bank: SpriteBank) {
+        var names: Array<string> = ["b0", "b1", "b2", "b3", "b4"];
+        var i: int = 0;
+        var sp: Sprite? = null;
+        while (i < names.length) {
+            sp = bank.find(names[i]);
+            if (sp != null) {
+                this.looks.push(sp);
+            }
+            i = i + 1;
+        }
+    }
+
+    func spawn(x: double, y: double, angle: double, speed: double, kind: int, turn: double, acc: double) {
+        if (this.count >= this.cap) { return 0; }
+        var k: int = kind;
+        if (k < 0) { k = 0; }
+        if (k >= this.looks.length) { k = 0; }
+        // 空きを探す（前回の続きから）
+        var tries: int = 0;
+        var idx: int = this.cursor;
+        while (tries < this.cap) {
+            if (this.alive[idx] == 0) {
+                tries = this.cap;
+            } else {
+                idx = idx + 1;
+                if (idx >= this.cap) { idx = 0; }
+                tries = tries + 1;
+            }
+        }
+        if (this.alive[idx] != 0) { return 0; }
+        this.cursor = idx + 1;
+        if (this.cursor >= this.cap) { this.cursor = 0; }
+
+        this.xs[idx] = x;
+        this.ys[idx] = y;
+        this.vxs[idx] = this.math.cos(angle) * speed;
+        this.vys[idx] = this.math.sin(angle) * speed;
+        this.turning[idx] = 0;
+        this.turnCos[idx] = 1.0;
+        this.turnSin[idx] = 0.0;
+        if (turn != 0.0) {
+            this.turning[idx] = 1;
+            this.turnCos[idx] = this.math.cos(turn * this.dt);
+            this.turnSin[idx] = this.math.sin(turn * this.dt);
+        }
+        // accel は 1 秒あたりの倍率。1 フレームの倍率は 1 + (accel - 1) * dt で近似する
+        this.accel[idx] = 1.0 + ((acc - 1.0) * this.dt);
+        this.kinds[idx] = k;
+        this.alive[idx] = 1;
+        this.grazed[idx] = 0;
+        this.count = this.count + 1;
+    }
+
+    func ring(x: double, y: double, n: int, base: double, speed: double, kind: int, turn: double, acc: double) {
+        if (n <= 0) { return 0; }
+        let step: double = 6.283185307179586 / n;
+        var i: int = 0;
+        var ang: double = 0.0;
+        while (i < n) {
+            ang = base + (step * i);
+            this.spawn(x, y, ang, speed, kind, turn, acc);
+            i = i + 1;
+        }
+    }
+
+    func nway(x: double, y: double, n: int, center: double, spread: double, speed: double, kind: int, turn: double, acc: double) {
+        if (n <= 0) { return 0; }
+        if (n == 1) {
+            this.spawn(x, y, center, speed, kind, turn, acc);
+            return 0;
+        }
+        let step: double = spread / (n - 1);
+        let first: double = center - (spread * 0.5);
+        var i: int = 0;
+        var ang: double = 0.0;
+        while (i < n) {
+            ang = first + (step * i);
+            this.spawn(x, y, ang, speed, kind, turn, acc);
+            i = i + 1;
+        }
+    }
+
+    override func update() {
+        var i: int = 0;
+        var vx: double = 0.0;
+        var vy: double = 0.0;
+        var x: double = 0.0;
+        var y: double = 0.0;
+        let w: double = screen_width() + 32;
+        let h: double = screen_height() + 32;
+        while (i < this.cap) {
+            if (this.alive[i] == 1) {
+                vx = this.vxs[i];
+                vy = this.vys[i];
+                if (this.turning[i] == 1) {
+                    vx = (this.vxs[i] * this.turnCos[i]) - (this.vys[i] * this.turnSin[i]);
+                    vy = (this.vxs[i] * this.turnSin[i]) + (this.vys[i] * this.turnCos[i]);
+                }
+                vx = vx * this.accel[i];
+                vy = vy * this.accel[i];
+                this.vxs[i] = vx;
+                this.vys[i] = vy;
+                x = this.xs[i] + (vx * this.dt);
+                y = this.ys[i] + (vy * this.dt);
+                this.xs[i] = x;
+                this.ys[i] = y;
+                if (x < -32.0) { this.kill(i); }
+                else if (x > w) { this.kill(i); }
+                else if (y < -32.0) { this.kill(i); }
+                else if (y > h) { this.kill(i); }
+            }
+            i = i + 1;
+        }
+    }
+
+    func kill(i: int) {
+        if (this.alive[i] == 1) {
+            this.alive[i] = 0;
+            this.count = this.count - 1;
+        }
+    }
+
+    // (cx, cy) から半径 r（+ 弾の半径）の中に弾があれば 1 発消して 1
+    func hitCircle(cx: double, cy: double, r: double) -> int {
+        var i: int = 0;
+        var dx: double = 0.0;
+        var dy: double = 0.0;
+        var rr: double = 0.0;
+        while (i < this.cap) {
+            if (this.alive[i] == 1) {
+                dx = this.xs[i] - cx;
+                dy = this.ys[i] - cy;
+                rr = r + this.radius[this.kinds[i]];
+                if (((dx * dx) + (dy * dy)) < (rr * rr)) {
+                    this.kill(i);
+                    return 1;
+                }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // (cx, cy) から半径 r の中を初めて通った弾の数
+    func grazeCircle(cx: double, cy: double, r: double) -> int {
+        var i: int = 0;
+        var n: int = 0;
+        var dx: double = 0.0;
+        var dy: double = 0.0;
+        while (i < this.cap) {
+            if (this.alive[i] == 1) {
+                if (this.grazed[i] == 0) {
+                    dx = this.xs[i] - cx;
+                    dy = this.ys[i] - cy;
+                    if (((dx * dx) + (dy * dy)) < (r * r)) {
+                        this.grazed[i] = 1;
+                        n = n + 1;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    func clearAll() -> int {
+        let n: int = this.count;
+        var i: int = 0;
+        while (i < this.cap) {
+            this.alive[i] = 0;
+            i = i + 1;
+        }
+        this.count = 0;
+        return n;
+    }
+
+    // Scene の中では描かない（スプライトより手前に出すため ShooterApp が後から呼ぶ）
+    override func render(ren: pointer) {}
+
+    func draw(ren: pointer, bank: SpriteBank) {
+        var i: int = 0;
+        var cx: int = 0;
+        var cy: int = 0;
+        while (i < this.cap) {
+            if (this.alive[i] == 1) {
+                cx = this.xs[i];
+                cy = this.ys[i];
+                bank.blit(ren, this.looks[this.kinds[i]], cx, cy);
+            }
+            i = i + 1;
+        }
+    }
+}

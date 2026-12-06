@@ -1,0 +1,175 @@
+// EMERALD SKY — ザコの敵（ドローン・砲台）
+
+// ----------------------------------------------------------------------------
+// 敵
+// ----------------------------------------------------------------------------
+
+// ドローン（ザコ）: うねりながら降りてきて、途中で 1 度だけ自機を狙った扇を撃つ。
+// ウェーブ 4 からは、倒すと撃ち返し弾を出す
+prefab drone {
+    tag: "enemy"
+    component Transform {
+        x: 0.0
+        y: 0.0
+    }
+    component RectRenderer {
+        w: 20
+        h: 16
+        color: [0, 0, 0, 0]
+    }
+
+    var hp: int = 2;
+    var age: float = 0.0;
+    var flash: float = 0.0;
+    var base_x: float = 0.0;
+    var amp: float = 40.0 + rand(60);
+    var phase: float = rand(628) * 0.01;
+    var vy: float = 110.0 + game.wave * 5.0;
+    var fire_y: float = 60.0 + rand(200);
+    var fired: int = 0;
+    var cx: float = 0.0;
+    var cy: float = 0.0;
+
+    on start {
+        this.base_x = this.Transform.x;
+        // 1 列に並ぶウェーブは同じうねり方にする
+        if (game.wave % 3 == 2) {
+            this.phase = 0.0;
+            this.amp = 70.0;
+        }
+    }
+
+    on bomb {
+        this.hp -= 10;
+    }
+
+    on update(dt) {
+        this.age += dt;
+        this.Transform.y += this.vy * dt;
+        this.Transform.x = clamp(this.base_x + sin(this.age * 2.5 + this.phase) * this.amp, 0.0, 460.0);
+        this.cx = this.Transform.x + 10.0;
+        this.cy = this.Transform.y + 8.0;
+        if (this.flash > 0.0) {
+            this.flash -= dt;
+        }
+
+        if (this.fired == 0 && this.Transform.y > this.fire_y && game.state == "play") {
+            this.fired = 1;
+            nway(this.cx, this.cy, 3 + game.wave / 3, aim(this.cx, this.cy), 0.5, 120.0 + game.wave * 5.0, 0);
+        }
+
+        var hit = hit_tag(this, "shot");
+        if (hit != "") {
+            @destroy hit;
+            this.hp -= 1;
+            this.flash = 0.05;
+        }
+        if (this.hp <= 0) {
+            game.score += 100;
+            if (game.wave >= 4 && game.state == "play") {
+                ring(this.cx, this.cy, 4 + game.wave / 2, aim(this.cx, this.cy), 95.0, 2);
+            }
+            game.fx_x = this.cx;
+            game.fx_y = this.cy;
+            game.fx_n = 8;
+            emit("explode");
+            @destroy this;
+        }
+        if (this.Transform.y > 660.0) {
+            @destroy this;
+        }
+    }
+}
+
+// 砲台: 降りてきて止まり、3 種類のどれかの弾幕を張る。しばらくすると下へ抜けていく
+//   mode 0: 自機狙いの扇を連射  1: 2 本の渦巻き  2: 左右に曲がる花の輪
+prefab gunner {
+    tag: "enemy"
+    component Transform {
+        x: 0.0
+        y: 0.0
+    }
+    component RectRenderer {
+        w: 24
+        h: 20
+        color: [0, 0, 0, 0]
+    }
+
+    var hp: int = 14 + game.wave * 2;
+    var age: float = 0.0;
+    var flash: float = 0.0;
+    var stop_y: float = 70.0 + rand(150);
+    var timer: float = 0.8;
+    var leave: int = 0;
+    var base_x: float = 0.0;
+    var mode: int = rand(3);
+    var spin: float = rand(628) * 0.01;
+    var flip: float = 1.0;
+    var cx: float = 0.0;
+    var cy: float = 0.0;
+
+    on start {
+        this.base_x = this.Transform.x;
+    }
+
+    on bomb {
+        this.hp -= 12;
+    }
+
+    on update(dt) {
+        this.age += dt;
+        this.cx = this.Transform.x + 12.0;
+        this.cy = this.Transform.y + 12.0;
+        if (this.flash > 0.0) {
+            this.flash -= dt;
+        }
+
+        if (this.leave == 0) {
+            if (this.Transform.y < this.stop_y) {
+                this.Transform.y += 140.0 * dt;
+            } else {
+                this.Transform.x = clamp(this.base_x + sin(this.age * 1.1) * 26.0, 0.0, 456.0);
+                this.timer -= dt;
+                if (this.timer <= 0.0 && game.state == "play") {
+                    if (this.mode == 0) {
+                        nway(this.cx, this.cy, 5 + game.wave / 3, aim(this.cx, this.cy), 1.0, 140.0 + game.wave * 4.0, 1);
+                        this.timer = 0.9;
+                    } else if (this.mode == 1) {
+                        shoot(this.cx, this.cy, this.spin, 125.0, 0);
+                        shoot(this.cx, this.cy, this.spin + 3.1416, 125.0, 0);
+                        this.spin += 0.27;
+                        this.timer = 0.07;
+                    } else {
+                        ring(this.cx, this.cy, 14 + game.wave, rand(628) * 0.01, 95.0, 4, 0.55 * this.flip);
+                        this.flip = 0.0 - this.flip;
+                        this.timer = 0.75;
+                    }
+                }
+            }
+            if (this.age > 9.0) {
+                this.leave = 1;
+            }
+        } else {
+            this.Transform.y += 150.0 * dt;
+        }
+
+        var hit = hit_tag(this, "shot");
+        if (hit != "") {
+            @destroy hit;
+            this.hp -= 1;
+            this.flash = 0.05;
+        }
+        if (this.hp <= 0) {
+            game.score += 1000;
+            game.fx_x = this.cx;
+            game.fx_y = this.cy;
+            game.fx_n = 16;
+            game.fx_power = 1.4;
+            emit("explode");
+            @destroy this;
+        }
+        if (this.Transform.y > 660.0) {
+            @destroy this;
+        }
+    }
+}

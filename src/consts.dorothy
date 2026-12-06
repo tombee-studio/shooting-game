@@ -1,0 +1,33 @@
+// 定数（Dorothy にはグローバル定数が無いため関数で返す）
+
+// 画面（縦長。ゲームの座標もこの大きさ）
+func screen_width() -> int { return 480; }
+func screen_height() -> int { return 640; }
+
+// 背景色（夜空）
+func bg_r() -> int { return 6; }
+func bg_g() -> int { return 8; }
+func bg_b() -> int { return 22; }
+
+// ゲームのルール（プロジェクトのフォルダから起動する前提の相対パス）。この順につないで読む（scripts.dorothy）
+func script_files(out: Array<string>) {
+    out.push("scripts/game.mck");
+    out.push("scripts/player.mck");
+    out.push("scripts/enemies.mck");
+    out.push("scripts/boss.mck");
+    out.push("scripts/effects.mck");
+}
+
+// つないだスクリプトの書き出し先（警告の行番号はこのファイルでの行番号）
+func script_bundle_path() -> string { return "build/scripts.mck"; }
+
+// キーの番号（KeyState の添字）
+func key_left() -> int { return 0; }
+func key_right() -> int { return 1; }
+func key_up() -> int { return 2; }
+func key_down() -> int { return 3; }
+func key_shot() -> int { return 4; }
+func key_slow() -> int { return 5; }
+func key_start() -> int { return 6; }
+func key_bomb() -> int { return 7; }
+func key_count() -> int { return 8; }

@@ -1,0 +1,241 @@
+// ドット絵のスプライトと、Munchkin のインスタンスをスプライトで描くレイヤー
+//
+// Munchkin の entity / prefab と同じ名前のスプライトがあれば、その絵を当たり判定の矩形の中心に描く
+// （スクリプト側の RectRenderer は色の不透明度を 0 にして、当たり判定の大きさだけに使う）。
+// スプライトの無いもの（自機の弾・爆発の破片）は RectRenderer の矩形がそのまま見える。
+//
+// インスタンス変数で見た目を変えられる:
+//   hidden = 1   描かない
+//   blink = 1    点滅する（被弾後の無敵時間）
+//   flash > 0    白く光る（弾が当たった瞬間）
+//   core = 1     中心に当たり判定の点を描く（自機の低速移動中）
+//
+// 絵は起動時に 1 枚ずつテクスチャに焼いておき（SpriteBank.bake）、ふだんは SDL_RenderCopy 1 回で描く。
+// 白く光らせるときと倍率を変えるときだけ、ドットを矩形で描く。
+import "SDL2/SDL.h";
+import "sprite_data.dorothy";
+
+class Sprite {
+    var name: string;
+    var width: int;
+    var height: int;
+    var scale: int;
+    var pixels: string;
+    var palette: Array<int>;
+    var tex: pointer;
+
+    constructor(n: string, w: int, h: int, s: int, px: string, pal: Array<int>) {
+        this.tex = pointer.null;
+        this.name = n;
+        this.width = w;
+        this.height = h;
+        this.scale = s;
+        this.pixels = px;
+        this.palette = pal;
+    }
+}
+
+class SpriteBank {
+    var sprites: Array<Sprite>;
+
+    constructor() {
+        this.sprites = [];
+    }
+
+    func add(n: string, w: int, h: int, s: int, px: string, pal: Array<int>) {
+        this.sprites.push(Sprite(n, w, h, s, px, pal));
+    }
+
+    func find(name: string) -> Sprite? {
+        var i: int = 0;
+        var sp: Sprite? = null;
+        while (i < this.sprites.length) {
+            sp = this.sprites[i];
+            if (sp != null) {
+                if (sp.name == name) {
+                    return sp;
+                }
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // 各スプライトを等倍（scale 倍）のテクスチャに焼く。initSDL の後に 1 回呼ぶ
+    func bake(ren: pointer) {
+        var i: int = 0;
+        var sp: Sprite? = null;
+        var tex: pointer = pointer.null;
+        var w: int = 0;
+        var h: int = 0;
+        while (i < this.sprites.length) {
+            sp = this.sprites[i];
+            if (sp != null) {
+                w = sp.width * sp.scale;
+                h = sp.height * sp.scale;
+                // SDL_PIXELFORMAT_RGBA8888 = 373694468、SDL_TEXTUREACCESS_TARGET = 2
+                tex = SDL_CreateTexture(ren, 373694468, 2, w, h);
+                if (tex != pointer.null) {
+                    SDL_SetTextureBlendMode(tex, 1);
+                    SDL_SetRenderTarget(ren, tex);
+                    SDL_SetRenderDrawBlendMode(ren, 0);
+                    SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
+                    SDL_RenderClear(ren);
+                    this.draw(ren, sp, w / 2, h / 2, 0, sp.scale);
+                    SDL_SetRenderTarget(ren, pointer.null);
+                    SDL_SetRenderDrawBlendMode(ren, 1);
+                    sp.tex = tex;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // テクスチャで (cx, cy) を中心に描く（焼いていなければ矩形で描く）
+    func blit(ren: pointer, sp: Sprite, cx: int, cy: int) {
+        if (sp.tex == pointer.null) {
+            this.draw(ren, sp, cx, cy, 0, 0);
+            return 0;
+        }
+        var dst: int[4];
+        dst[2] = sp.width * sp.scale;
+        dst[3] = sp.height * sp.scale;
+        dst[0] = cx - (dst[2] / 2);
+        dst[1] = cy - (dst[3] / 2);
+        SDL_RenderCopy(ren, sp.tex, pointer.null, dst);
+    }
+
+    // (cx, cy) を中心に描く。white = 1 ならすべて白で描く。scaleOverride > 0 なら倍率を差し替える
+    func draw(ren: pointer, sp: Sprite, cx: int, cy: int, white: int, scaleOverride: int) {
+        var s: int = sp.scale;
+        if (scaleOverride > 0) { s = scaleOverride; }
+        let left: int = cx - ((sp.width * s) / 2);
+        let top: int = cy - ((sp.height * s) / 2);
+        var row: int = 0;
+        var col: int = 0;
+        var runStart: int = 0;
+        var runColor: int = 0;
+        var c: int = 0;
+        var pi: int = 0;
+        while (row < sp.height) {
+            col = 0;
+            runStart = 0 - 1;
+            runColor = 0;
+            while (col <= sp.width) {
+                // 行の終わりは透明として扱い、続いている色を描き切る
+                c = 46;
+                if (col < sp.width) {
+                    c = sp.pixels[(row * sp.width) + col];
+                }
+                if (c != runColor) {
+                    if (runStart >= 0) {
+                        this.fillRun(ren, sp, runColor, white, left + (runStart * s), top + (row * s), (col - runStart) * s, s);
+                    }
+                    runStart = 0 - 1;
+                    if (c != 46) {
+                        runStart = col;
+                    }
+                    runColor = c;
+                }
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+
+    func fillRun(ren: pointer, sp: Sprite, colorChar: int, white: int, x: int, y: int, w: int, h: int) {
+        if (white == 1) {
+            glinda_draw_rect(ren, x, y, w, h, 255, 255, 255, 255);
+            return 0;
+        }
+        let base: int = (colorChar - 49) * 3;
+        glinda_draw_rect(ren, x, y, w, h, sp.palette[base], sp.palette[base + 1], sp.palette[base + 2], 255);
+    }
+}
+
+class SpriteLayer {
+    var rt: MunchkinRuntime;
+    var bank: SpriteBank;
+    var frame: int;
+    var core: Sprite?;
+
+    constructor(r: MunchkinRuntime, b: SpriteBank) {
+        this.rt = r;
+        this.bank = b;
+        this.frame = 0;
+        this.core = null;
+    }
+
+    // インスタンス変数を数として読む（無ければ 0）
+    func numVar(inst: MunchkinInstance, key: string) -> double {
+        var v: MunchkinValue? = inst.getVar(key);
+        if (v != null) {
+            return v.asNumber();
+        }
+        return 0.0;
+    }
+
+    func render(ren: pointer) {
+        this.frame = this.frame + 1;
+        if (this.core == null) {
+            this.core = this.bank.find("core");
+        }
+        var coreSp: Sprite? = this.core;
+        var i: int = 0;
+        var inst: MunchkinInstance? = null;
+        var ent: Entity? = null;
+        var sp: Sprite? = null;
+        var tc: TransformComponent? = null;
+        var rc: RectRenderComponent? = null;
+        var cx: int = 0;
+        var cy: int = 0;
+        var white: int = 0;
+        var px: double = 0.0;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst != null) {
+                ent = inst.entity;
+                if (inst.alive == 1) {
+                    if (ent != null) {
+                        sp = this.bank.find(inst.blueprint.name);
+                        if (sp != null) {
+                            tc = ent.getComponent("Transform");
+                            rc = ent.getComponent("RectRenderer");
+                            if (tc != null) {
+                                if (rc != null) {
+                                    if (this.visible(inst) == 1) {
+                                        px = tc.x + (rc.width * 0.5);
+                                        cx = px;
+                                        px = tc.y + (rc.height * 0.5);
+                                        cy = px;
+                                        white = 0;
+                                        if (this.numVar(inst, "flash") > 0.0) { white = 1; }
+                                        if (white == 1) {
+                                            this.bank.draw(ren, sp, cx, cy, 1, 0);
+                                        } else {
+                                            this.bank.blit(ren, sp, cx, cy);
+                                        }
+                                        if (coreSp != null) {
+                                            if (this.numVar(inst, "core") != 0.0) {
+                                                this.bank.blit(ren, coreSp, cx, cy);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    func visible(inst: MunchkinInstance) -> int {
+        if (this.numVar(inst, "hidden") != 0.0) { return 0; }
+        if (this.numVar(inst, "blink") != 0.0) {
+            if (((this.frame / 3) % 2) == 1) { return 0; }
+        }
+        return 1;
+    }
+}

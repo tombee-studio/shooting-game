@@ -1,0 +1,66 @@
+// 流れる星空（背景）。奥の星ほど暗く、ゆっくり流れる
+import "stdlib.h";
+import "consts.dorothy";
+
+class StarfieldComponent : Component {
+    var xs: Array<int>;
+    var ys: Array<int>;       // 1/16 ドット単位
+    var speeds: Array<int>;   // 1 フレームに進む量（1/16 ドット単位）
+    var count: int;
+
+    constructor(n: int) {
+        this.entity = null;
+        this.next = null;
+        this.xs = [];
+        this.ys = [];
+        this.speeds = [];
+        this.count = n;
+    }
+
+    override func getName() -> string {
+        return "Starfield";
+    }
+
+    override func init() {
+        var i: int = 0;
+        var layer: int = 0;
+        while (i < this.count) {
+            this.xs.push(rand() % screen_width());
+            this.ys.push((rand() % screen_height()) * 16);
+            layer = rand() % 3;
+            this.speeds.push(6 + (layer * 14) + (rand() % 6));
+            i = i + 1;
+        }
+    }
+
+    override func update() {
+        var i: int = 0;
+        let limit: int = screen_height() * 16;
+        var y: int = 0;
+        while (i < this.count) {
+            y = this.ys[i] + this.speeds[i];
+            if (y >= limit) {
+                y = y - limit;
+                this.xs[i] = rand() % screen_width();
+            }
+            this.ys[i] = y;
+            i = i + 1;
+        }
+    }
+
+    override func render(ren: pointer) {
+        var i: int = 0;
+        var sp: int = 0;
+        var lum: int = 0;
+        var size: int = 1;
+        while (i < this.count) {
+            sp = this.speeds[i];
+            lum = 70 + (sp * 4);
+            if (lum > 255) { lum = 255; }
+            size = 1;
+            if (sp > 30) { size = 2; }
+            glinda_draw_rect(ren, this.xs[i], this.ys[i] / 16, size, size, lum, lum, lum + 0, 255);
+            i = i + 1;
+        }
+    }
+}

@@ -1,0 +1,102 @@
+// EMERALD SKY: 縦スクロールの弾幕シューティングゲーム
+//
+// ゲームのルール（自機・敵・弾・ウェーブの進行・スコア）は Munchkin スクリプト scripts/*.mck に書く。
+// Dorothy 側は、メインループ・キー入力・描画（星空・スプライト・HUD）と、
+// スクリプトから呼ぶホスト関数（src/funcs.dorothy）、敵の弾の移動と当たり判定（src/bullets.dorothy）、
+// 消えたインスタンスの片付け（src/janitor.dorothy）を受け持つ。
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "../lib/munchkin.dorothy";
+import "consts.dorothy";
+import "funcs.dorothy";
+import "bullets.dorothy";
+import "stars.dorothy";
+import "keys.dorothy";
+import "janitor.dorothy";
+import "scripts.dorothy";
+import "app.dorothy";
+
+func env_int(name: string) -> int {
+    let v: pointer = getenv(name);
+    if (v == pointer.null) { return 0; }
+    return atoi(v);
+}
+
+func main() -> int {
+    let app: ShooterApp = ShooterApp(screen_width(), screen_height());
+    app.readDevEnv();
+    let title: string = "EMERALD SKY";
+    if (app.initSDL(title) != 0) {
+        return 1;
+    }
+    // 不透明度 0 の矩形（スプライトで描くものの当たり判定）を見えなくするため、ブレンドを有効にする
+    SDL_SetRenderDrawBlendMode(app.renderer, 1);
+    app.setBackgroundColor(bg_r(), bg_g(), bg_b());
+
+    // 自動操縦（動作確認用）は毎回同じ展開になるよう乱数を固定する
+    let autoPlay: int = env_int("SG_AUTO");
+    if (autoPlay >= 1) {
+        srand(1);
+    } else {
+        srand(SDL_GetTicks());
+    }
+
+    let scene: Scene = Scene();
+
+    // 星空（一番奥）
+    let stars: StarfieldComponent = StarfieldComponent(90);
+    let starEntity: Entity = Entity();
+    starEntity.addComponent(stars);
+    scene.addEntity(starEntity);
+
+    // Munchkin ランタイム。標準コマンド（@spawn / @wait など）とゲーム用のホスト関数を登録する
+    let rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+    let keys: KeyState = KeyState();
+    let math: MathUtil = MathUtil();
+    register_game_functions(rt, keys, math, env_int("SG_GOD"));
+
+    // 敵の弾（弾幕）は Munchkin のインスタンスにせず、ここでまとめて動かす
+    let pool: BulletPool = BulletPool(1500, math);
+    register_bullet_functions(rt, pool, math);
+
+    // キー入力 → スクリプトを 1 フレーム進める → 弾を動かす → 片付け、の順に更新する
+    let sys: Entity = Entity();
+    sys.addComponent(KeyboardSync(keys, rt, pool, autoPlay));
+    var bridge: MunchkinBridgeComponent = MunchkinBridgeComponent(rt);
+    bridge.stepDt = 0.0166667;
+    sys.addComponent(bridge);
+    sys.addComponent(pool);
+    var janitor: Janitor = Janitor(rt, scene, app, pool, env_int("SG_FRAMES"));
+    janitor.shotOnOver = env_int("SG_SHOT_ON_OVER");
+    sys.addComponent(janitor);
+    scene.addEntity(sys);
+
+    // scripts/ の .mck をつないで 1 つのプログラムとして読む（Munchkin には import が無い）
+    if (load_scripts(rt) != 1) {
+        return 1;
+    }
+
+    // 開発用: SG_LIVES で最初の残機を変える（ゲームオーバーの確認用）
+    let livesOverride: int = env_int("SG_LIVES");
+    if (livesOverride > 0) {
+        var lv: MunchkinValue = MunchkinValue();
+        lv.setInt(livesOverride);
+        rt.setInstanceVar("game", "lives", lv);
+    }
+
+    // スプライト・弾・HUD は Scene の後に重ねて描く（スプライトは起動時にテクスチャに焼く）
+    let bank: SpriteBank = SpriteBank();
+    build_sprites(bank);
+    bank.bake(app.renderer);
+    pool.setLooks(bank);
+    let layer: SpriteLayer = SpriteLayer(rt, bank);
+    let hud: Hud = Hud(rt, BitmapFont(2), BitmapFont(4), bank);
+    app.setOverlay(layer, hud, pool, bank);
+
+    app.setScene(scene);
+    app.run();
+    return 0;
+}

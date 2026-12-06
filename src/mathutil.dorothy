@@ -1,0 +1,82 @@
+// sqrt / sin / cos
+//
+// math.h の関数は dist/dorothy から呼ぶと戻り値の小数部が落ちる（sqrt(2.0) が 1.0 になる）。
+// クラスの外の関数で double を返しても同じく落ちる（dorothy#115）ので、メソッドとして自前で計算する。
+class MathUtil {
+    constructor() {}
+
+    // ニュートン法
+    func sqrt(x: double) -> double {
+        if (x <= 0.0) { return 0.0; }
+        var guess: double = x;
+        if (guess < 1.0) { guess = 1.0; }
+        var it: int = 0;
+        while (it < 20) {
+            guess = (guess + (x / guess)) * 0.5;
+            it = it + 1;
+        }
+        return guess;
+    }
+
+    // -π〜π に寄せてからテイラー展開
+    func sin(x: double) -> double {
+        let twoPi: double = 6.283185307179586;
+        let pi: double = 3.141592653589793;
+        var v: double = x;
+        var turns: int = v / twoPi;
+        v = v - (turns * twoPi);
+        if (v > pi) { v = v - twoPi; }
+        if (v < (0.0 - pi)) { v = v + twoPi; }
+        let v2: double = v * v;
+        var term: double = v;
+        var sum: double = v;
+        var n: int = 1;
+        var den: double = 0.0;
+        while (n < 10) {
+            den = (2 * n) * ((2 * n) + 1);
+            term = (0.0 - term) * (v2 / den);
+            sum = sum + term;
+            n = n + 1;
+        }
+        return sum;
+    }
+
+    func cos(x: double) -> double {
+        return this.sin(x + 1.5707963267948966);
+    }
+
+    // |z| <= 1 の atan（多項式近似。誤差 1e-5 程度）
+    func atanUnit(z: double) -> double {
+        let z2: double = z * z;
+        var p: double = 0.0208351;
+        p = (p * z2) - 0.0851330;
+        p = (p * z2) + 0.1801410;
+        p = (p * z2) - 0.3302995;
+        p = (p * z2) + 0.9998660;
+        return p * z;
+    }
+
+    // 点 (x, y) の角度（ラジアン、-π〜π。y が下向きの画面座標なら、右 = 0、下 = π/2）
+    func atan2(y: double, x: double) -> double {
+        let pi: double = 3.141592653589793;
+        let halfPi: double = 1.5707963267948966;
+        if (x == 0.0) {
+            if (y > 0.0) { return halfPi; }
+            if (y < 0.0) { return 0.0 - halfPi; }
+            return 0.0;
+        }
+        var ax: double = x;
+        if (ax < 0.0) { ax = 0.0 - ax; }
+        var ay: double = y;
+        if (ay < 0.0) { ay = 0.0 - ay; }
+        var a: double = 0.0;
+        if (ax >= ay) {
+            a = this.atanUnit(ay / ax);
+        } else {
+            a = halfPi - this.atanUnit(ax / ay);
+        }
+        if (x < 0.0) { a = pi - a; }
+        if (y < 0.0) { a = 0.0 - a; }
+        return a;
+    }
+}

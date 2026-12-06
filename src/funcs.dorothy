@@ -1,0 +1,387 @@
+// Munchkin に登録するホスト関数（ゲームのルールは scripts/*.mck に書く）
+//
+// Munchkin の標準パックに無いものをここで補う。
+//
+//   key(name)          キーが押されているか（"Left" / "Right" / "Up" / "Down" / "Shot" / "Slow" / "Bomb" / "Start"）
+//   rand(n)            0 以上 n 未満の整数
+//   sin(x) / cos(x) / sqrt(x)
+//   hit_tag(inst, tag) inst と重なっている tag のインスタンスの名前（無ければ ""）
+//   clear_tag(tag)     tag のインスタンスをすべて消す
+//   god()              SG_GOD が設定されていれば 1（動作確認用の無敵）
+//   弾幕: shoot / nway / ring / aim / bullet_hit / graze / clear_bullets / bullet_count（src/bullets.dorothy）
+import "stdlib.h";
+import "consts.dorothy";
+import "mathutil.dorothy";
+import "bullets.dorothy";
+
+// 1 フレーム分のキーの状態（KeyboardSync が詰め、key() が読む）
+class KeyState {
+    var down: Array<int>;
+
+    constructor() {
+        this.down = [0, 0, 0, 0, 0, 0, 0, 0];
+    }
+
+    func set(index: int, value: int) {
+        this.down[index] = value;
+    }
+
+    func get(index: int) -> int {
+        return this.down[index];
+    }
+
+    // スクリプトのキー名 → 添字（知らない名前は -1）
+    func indexOf(name: string) -> int {
+        if (name == "Left") { return key_left(); }
+        if (name == "Right") { return key_right(); }
+        if (name == "Up") { return key_up(); }
+        if (name == "Down") { return key_down(); }
+        if (name == "Shot") { return key_shot(); }
+        if (name == "Slow") { return key_slow(); }
+        if (name == "Start") { return key_start(); }
+        if (name == "Bomb") { return key_bomb(); }
+        return 0 - 1;
+    }
+}
+
+func mck_num_arg(args: Array<MunchkinValue>, idx: int) -> MunchkinValue {
+    if (idx < args.length) {
+        return args[idx];
+    }
+    return MunchkinValue();
+}
+
+class FnKey : MunchkinFunction {
+    var keys: KeyState;
+
+    constructor(k: KeyState) {
+        this.keys = k;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        var arg0: MunchkinValue = mck_num_arg(args, 0);
+        var idx: int = this.keys.indexOf(arg0.asString());
+        if (idx < 0) {
+            out.setInt(0);
+            return out;
+        }
+        out.setInt(this.keys.get(idx));
+        return out;
+    }
+}
+
+class FnRand : MunchkinFunction {
+    constructor() {}
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        var arg0: MunchkinValue = mck_num_arg(args, 0);
+        var limit: int = arg0.asInt();
+        if (limit <= 0) {
+            out.setInt(0);
+            return out;
+        }
+        out.setInt(rand() % limit);
+        return out;
+    }
+}
+
+// mode: 0 = sin、1 = cos、2 = sqrt
+class FnMath : MunchkinFunction {
+    var math: MathUtil;
+    var mode: int;
+
+    constructor(m: MathUtil, md: int) {
+        this.math = m;
+        this.mode = md;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        var arg0: MunchkinValue = mck_num_arg(args, 0);
+        var x: double = arg0.asNumber();
+        if (this.mode == 0) {
+            out.setFloat(this.math.sin(x));
+        } else if (this.mode == 1) {
+            out.setFloat(this.math.cos(x));
+        } else {
+            out.setFloat(this.math.sqrt(x));
+        }
+        return out;
+    }
+}
+
+// 当たり判定の矩形（Transform の位置と RectRenderer の大きさ）
+class HitBox {
+    var x: double;
+    var y: double;
+    var w: double;
+    var h: double;
+    var ok: int;
+
+    constructor() {
+        this.x = 0.0;
+        this.y = 0.0;
+        this.w = 0.0;
+        this.h = 0.0;
+        this.ok = 0;
+    }
+
+    func read(ent: Entity) {
+        this.ok = 0;
+        var tc: TransformComponent? = ent.getComponent("Transform");
+        var rc: RectRenderComponent? = ent.getComponent("RectRenderer");
+        if (tc != null) {
+            if (rc != null) {
+                this.x = tc.x;
+                this.y = tc.y;
+                this.w = rc.width;
+                this.h = rc.height;
+                this.ok = 1;
+            }
+        }
+    }
+
+    func overlaps(other: HitBox) -> int {
+        if (this.ok == 0) { return 0; }
+        if (other.ok == 0) { return 0; }
+        if (this.x >= (other.x + other.w)) { return 0; }
+        if ((this.x + this.w) <= other.x) { return 0; }
+        if (this.y >= (other.y + other.h)) { return 0; }
+        if ((this.y + this.h) <= other.y) { return 0; }
+        return 1;
+    }
+}
+
+class FnHitTag : MunchkinFunction {
+    var rt: MunchkinRuntime;
+    var boxA: HitBox;
+    var boxB: HitBox;
+
+    constructor(r: MunchkinRuntime) {
+        this.rt = r;
+        this.boxA = HitBox();
+        this.boxB = HitBox();
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        out.setString("");
+        if (args.length < 2) { return out; }
+        var arg0: MunchkinValue = args[0];
+        var arg1: MunchkinValue = args[1];
+        var selfName: string = arg0.asString();
+        var tagName: string = arg1.asString();
+
+        // ふつうは this（= 呼び出し元）なので探さずに済ませる
+        var me: MunchkinInstance? = null;
+        if (caller != null) {
+            if (caller.name == selfName) {
+                me = caller;
+            }
+        }
+        if (me == null) {
+            me = this.rt.findInstance(selfName);
+        }
+        if (me == null) { return out; }
+        if (me.alive == 0) { return out; }
+        var meEnt: Entity? = me.entity;
+        if (meEnt == null) { return out; }
+        this.boxA.read(meEnt);
+        if (this.boxA.ok == 0) { return out; }
+
+        var i: int = 0;
+        var inst: MunchkinInstance = me;
+        var ent: Entity? = null;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst.alive == 1) {
+                if (inst.tag == tagName) {
+                    ent = inst.entity;
+                    if (ent != null) {
+                        if (inst.name != me.name) {
+                            this.boxB.read(ent);
+                            if (this.boxA.overlaps(this.boxB) == 1) {
+                                out.setString(inst.name);
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+class FnClearTag : MunchkinFunction {
+    var rt: MunchkinRuntime;
+
+    constructor(r: MunchkinRuntime) {
+        this.rt = r;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        var arg0: MunchkinValue = mck_num_arg(args, 0);
+        var tagName: string = arg0.asString();
+        var count: int = 0;
+        var i: int = 0;
+        var inst: MunchkinInstance? = null;
+        var ent: Entity? = null;
+        while (i < this.rt.instances.length) {
+            inst = this.rt.instances[i];
+            if (inst != null) {
+                if (inst.alive == 1) {
+                    if (inst.tag == tagName) {
+                        inst.alive = 0;
+                        ent = inst.entity;
+                        if (ent != null) {
+                            ent.active = 0;
+                        }
+                        count = count + 1;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        out.setInt(count);
+        return out;
+    }
+}
+
+class FnConst : MunchkinFunction {
+    var value: int;
+
+    constructor(v: int) {
+        this.value = v;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        out.setInt(this.value);
+        return out;
+    }
+}
+
+// 弾幕の関数。mode で何をするかを分ける
+//   0 shoot  1 nway  2 ring  3 aim  4 bullet_hit  5 graze  6 clear_bullets  7 bullet_count
+class FnBullet : MunchkinFunction {
+    var rt: MunchkinRuntime;
+    var pool: BulletPool;
+    var math: MathUtil;
+    var mode: int;
+    var box: HitBox;
+
+    constructor(r: MunchkinRuntime, p: BulletPool, m: MathUtil, md: int) {
+        this.rt = r;
+        this.pool = p;
+        this.math = m;
+        this.mode = md;
+        this.box = HitBox();
+    }
+
+    func numArg(args: Array<MunchkinValue>, idx: int, fallback: double) -> double {
+        if (idx < args.length) {
+            var v: MunchkinValue = args[idx];
+            return v.asNumber();
+        }
+        return fallback;
+    }
+
+    func intArg(args: Array<MunchkinValue>, idx: int) -> int {
+        if (idx < args.length) {
+            var v: MunchkinValue = args[idx];
+            return v.asInt();
+        }
+        return 0;
+    }
+
+    // 名前のインスタンスの当たり判定の矩形を box に読む（読めたら 1）
+    func readBox(name: string, caller: MunchkinInstance?) -> int {
+        var inst: MunchkinInstance? = null;
+        if (caller != null) {
+            if (caller.name == name) { inst = caller; }
+        }
+        if (inst == null) {
+            inst = this.rt.findInstance(name);
+        }
+        if (inst == null) { return 0; }
+        var ent: Entity? = inst.entity;
+        if (ent == null) { return 0; }
+        this.box.read(ent);
+        return this.box.ok;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        out.setInt(0);
+        var name: string = "";
+        var cx: double = 0.0;
+        var cy: double = 0.0;
+        if (this.mode == 0) {
+            this.pool.spawn(this.numArg(args, 0, 0.0), this.numArg(args, 1, 0.0), this.numArg(args, 2, 0.0), this.numArg(args, 3, 100.0), this.intArg(args, 4), this.numArg(args, 5, 0.0), this.numArg(args, 6, 1.0));
+        } else if (this.mode == 1) {
+            this.pool.nway(this.numArg(args, 0, 0.0), this.numArg(args, 1, 0.0), this.intArg(args, 2), this.numArg(args, 3, 0.0), this.numArg(args, 4, 0.0), this.numArg(args, 5, 100.0), this.intArg(args, 6), this.numArg(args, 7, 0.0), this.numArg(args, 8, 1.0));
+        } else if (this.mode == 2) {
+            this.pool.ring(this.numArg(args, 0, 0.0), this.numArg(args, 1, 0.0), this.intArg(args, 2), this.numArg(args, 3, 0.0), this.numArg(args, 4, 100.0), this.intArg(args, 5), this.numArg(args, 6, 0.0), this.numArg(args, 7, 1.0));
+        } else if (this.mode == 3) {
+            // 自機が見つからなければ真下
+            out.setFloat(1.5707963267948966);
+            if (this.readBox("player", null) == 1) {
+                cx = this.box.x + (this.box.w * 0.5);
+                cy = this.box.y + (this.box.h * 0.5);
+                out.setFloat(this.math.atan2(cy - this.numArg(args, 1, 0.0), cx - this.numArg(args, 0, 0.0)));
+            }
+        } else if (this.mode == 4) {
+            if (args.length > 0) {
+                var a0: MunchkinValue = args[0];
+                name = a0.asString();
+                if (this.readBox(name, caller) == 1) {
+                    cx = this.box.x + (this.box.w * 0.5);
+                    cy = this.box.y + (this.box.h * 0.5);
+                    out.setInt(this.pool.hitCircle(cx, cy, this.box.w * 0.4));
+                }
+            }
+        } else if (this.mode == 5) {
+            if (args.length > 0) {
+                var a1: MunchkinValue = args[0];
+                name = a1.asString();
+                if (this.readBox(name, caller) == 1) {
+                    cx = this.box.x + (this.box.w * 0.5);
+                    cy = this.box.y + (this.box.h * 0.5);
+                    out.setInt(this.pool.grazeCircle(cx, cy, 22.0));
+                }
+            }
+        } else if (this.mode == 6) {
+            out.setInt(this.pool.clearAll());
+        } else {
+            out.setInt(this.pool.count);
+        }
+        return out;
+    }
+}
+
+func register_bullet_functions(rt: MunchkinRuntime, pool: BulletPool, math: MathUtil) {
+    rt.registerFunction("shoot", FnBullet(rt, pool, math, 0));
+    rt.registerFunction("nway", FnBullet(rt, pool, math, 1));
+    rt.registerFunction("ring", FnBullet(rt, pool, math, 2));
+    rt.registerFunction("aim", FnBullet(rt, pool, math, 3));
+    rt.registerFunction("bullet_hit", FnBullet(rt, pool, math, 4));
+    rt.registerFunction("graze", FnBullet(rt, pool, math, 5));
+    rt.registerFunction("clear_bullets", FnBullet(rt, pool, math, 6));
+    rt.registerFunction("bullet_count", FnBullet(rt, pool, math, 7));
+}
+
+func register_game_functions(rt: MunchkinRuntime, keys: KeyState, math: MathUtil, godMode: int) {
+    rt.registerFunction("god", FnConst(godMode));
+    rt.registerFunction("key", FnKey(keys));
+    rt.registerFunction("rand", FnRand());
+    rt.registerFunction("sin", FnMath(math, 0));
+    rt.registerFunction("cos", FnMath(math, 1));
+    rt.registerFunction("sqrt", FnMath(math, 2));
+    rt.registerFunction("hit_tag", FnHitTag(rt));
+    rt.registerFunction("clear_tag", FnClearTag(rt));
+}

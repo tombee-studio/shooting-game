@@ -1,0 +1,127 @@
+// EMERALD SKY — 自機と自機の弾（ホスト関数の一覧などは game.mck の先頭）
+
+// ----------------------------------------------------------------------------
+// 自機（当たり判定は中心の 8 x 8。弾とはさらに小さい円で判定する）
+// ----------------------------------------------------------------------------
+entity player {
+    component Transform {
+        x: 236.0
+        y: 560.0
+    }
+    component RectRenderer {
+        w: 8
+        h: 8
+        color: [0, 0, 0, 0]
+    }
+
+    var cool: float = 0.0;       // 次に撃てるまでの時間
+    var bomb_cool: float = 0.0;  // 次にボムを撃てるまでの時間
+    var inv: float = 0.0;        // 無敵時間（被弾後・ボム）
+    var blink: int = 0;
+    var hidden: int = 1;         // タイトルの間は隠す
+    var core: int = 0;
+
+    on update(dt) {
+        if (game.state == "play") {
+            // 移動（SHIFT で低速。低速中は当たり判定の点を出し、弾をまっすぐ集中させる）
+            var slow = key("Slow");
+            var spd = 260.0;
+            if (slow) {
+                spd = 120.0;
+            }
+            if (key("Left")) {
+                this.Transform.x -= spd * dt;
+            }
+            if (key("Right")) {
+                this.Transform.x += spd * dt;
+            }
+            if (key("Up")) {
+                this.Transform.y -= spd * dt;
+            }
+            if (key("Down")) {
+                this.Transform.y += spd * dt;
+            }
+            this.Transform.x = clamp(this.Transform.x, 8.0, 464.0);
+            this.Transform.y = clamp(this.Transform.y, 90.0, 610.0);
+            this.core = slow;
+
+            // ショット
+            this.cool -= dt;
+            if (key("Shot") && this.cool <= 0.0) {
+                game.shot_vx = 0.0;
+                if (slow) {
+                    @spawn shot, [this.Transform.x - 5.0, this.Transform.y - 16.0];
+                    @spawn shot, [this.Transform.x + 2.0, this.Transform.y - 22.0];
+                    @spawn shot, [this.Transform.x + 9.0, this.Transform.y - 16.0];
+                } else {
+                    @spawn shot, [this.Transform.x - 6.0, this.Transform.y - 16.0];
+                    @spawn shot, [this.Transform.x + 10.0, this.Transform.y - 16.0];
+                    game.shot_vx = -160.0;
+                    @spawn shot, [this.Transform.x - 10.0, this.Transform.y - 10.0];
+                    game.shot_vx = 160.0;
+                    @spawn shot, [this.Transform.x + 14.0, this.Transform.y - 10.0];
+                }
+                this.cool = 0.08;
+            }
+
+            // ボム: 画面の弾を消して（1 発 10 点）、敵にダメージ、少しの間無敵
+            this.bomb_cool -= dt;
+            if (key("Bomb") && this.bomb_cool <= 0.0 && game.bombs > 0) {
+                game.bombs -= 1;
+                game.score += clear_bullets() * 10;
+                game.bomb_flash = 100;
+                this.bomb_cool = 1.0;
+                if (this.inv < 2.5) {
+                    this.inv = 2.5;
+                }
+                emit("bomb");
+            }
+
+            // 被弾
+            if (this.inv > 0.0) {
+                this.inv -= dt;
+                this.blink = 1;
+            } else {
+                this.blink = 0;
+                if (god() == 0) {
+                    var hit = bullet_hit(this);
+                    var body = hit_tag(this, "enemy");
+                    if (hit || body != "") {
+                        emit("player_hit");
+                    }
+                }
+            }
+
+            // グレイズ（弾をかすると 1 発 20 点）
+            var grazed = graze(this);
+            if (grazed > 0) {
+                game.graze += grazed;
+                game.score += grazed * 20;
+            }
+        }
+    }
+}
+
+// 自機の弾（生まれるときに game.shot_vx を横の速さとして受け取る）
+prefab shot {
+    tag: "shot"
+    component Transform {
+        x: 0.0
+        y: 0.0
+    }
+    component RectRenderer {
+        w: 4
+        h: 14
+        color: [255, 245, 150, 255]
+    }
+
+    var vx: float = game.shot_vx;
+
+    on update(dt) {
+        this.Transform.y -= 760.0 * dt;
+        this.Transform.x += this.vx * dt;
+        if (this.Transform.y < -20.0 || this.Transform.x < -10.0 || this.Transform.x > 490.0) {
+            @destroy this;
+        }
+    }
+}
